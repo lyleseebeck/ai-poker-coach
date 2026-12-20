@@ -1,8 +1,17 @@
 #!/usr/bin/env bash
 # Token-light QA: run the checks below and print only a short verdict.
 # On failure, prints the last 20 lines of the failing step and exits non-zero.
+# Usage: bash scripts/qa.sh [--quick]
+#   --quick: unit tests only (no build or preview server). For iterating; a PR's QA result needs the full run.
+# stop-check: supports --quick
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+quick=0
+case "$*" in
+  --quick) quick=1 ;;
+  "") ;;
+  *) echo "usage: bash scripts/qa.sh [--quick]" >&2; exit 2 ;;
+esac
 log="$(mktemp)"
 step() {
   local name="$1"; shift
@@ -15,6 +24,10 @@ step() {
 }
 
 step unittest npm test
+if [ "$quick" = 1 ]; then
+  echo "QUICK PASS (not valid for QA result; run bash scripts/qa.sh before the PR)"
+  exit 0
+fi
 step build npm run build
 port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
 npx vite preview --host 127.0.0.1 --port "$port" --strictPort >"$log.preview" 2>&1 &
