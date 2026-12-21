@@ -20,10 +20,14 @@ receipt_head="" receipt_dirty=1 receipt_dir=""
 receipt_state() {
   receipt_head="$(git rev-parse HEAD 2>/dev/null || true)"
   receipt_dirty=1
-  git diff --quiet HEAD 2>/dev/null && receipt_dirty=0
+  # Working tree and index both match HEAD (a staged edit counts as dirty).
+  git diff --quiet HEAD 2>/dev/null && git diff --cached --quiet 2>/dev/null && receipt_dirty=0
   return 0
 }
+receipt_interrupted=0
 receipt_start() {
+  # A run stopped by a signal is not a pass, whatever status the EXIT trap sees.
+  trap 'receipt_interrupted=1; exit 130' INT TERM HUP
   receipt_state
   local gd
   gd="$(git rev-parse --absolute-git-dir 2>/dev/null || true)"
@@ -34,7 +38,7 @@ receipt_finish() {
   local rc="$1" start_head="$receipt_head" start_dirty="$receipt_dirty" reason
   [ -n "$receipt_dir" ] || { [ "$rc" = 0 ] && echo "receipt not saved: not inside a git repository"; return 0; }
   receipt_state
-  if [ "$rc" = 0 ] && [ -n "$receipt_head" ] && [ "$start_head" = "$receipt_head" ] \
+  if [ "$rc" = 0 ] && [ "$receipt_interrupted" = 0 ] && [ -n "$receipt_head" ] && [ "$start_head" = "$receipt_head" ] \
     && [ "$start_dirty" = 0 ] && [ "$receipt_dirty" = 0 ]; then
     if reason="$({ mkdir -p "$receipt_dir" && printf '%s\n' "$receipt_head" >"$receipt_dir/pass"; } 2>&1)"; then
       return 0

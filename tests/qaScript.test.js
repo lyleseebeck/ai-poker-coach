@@ -61,6 +61,7 @@ function receiptRepo() {
   git('init', '-q', '-b', 'main');
   git('config', 'user.email', 't@example.com');
   git('config', 'user.name', 't');
+  git('config', 'commit.gpgsign', 'false');
   writeFileSync(path.join(repo, 'a.txt'), 'a');
   git('add', '.');
   git('commit', '-q', '-m', 'init');
@@ -90,6 +91,36 @@ test('receipt: a clean pass writes HEAD; failure and tracked edits delete it', (
     r.seed();
     writeFileSync(path.join(r.repo, 'a.txt'), 'changed');
     assert.equal(r.run('true').status, 0);
+    assert.equal(r.exists(), false);
+  } finally { rmSync(r.repo, { recursive: true, force: true }); }
+});
+
+test('receipt: a staged edit with a clean working copy deletes it', () => {
+  const r = receiptRepo();
+  try {
+    r.seed();
+    writeFileSync(path.join(r.repo, 'a.txt'), 'staged');
+    r.git('add', 'a.txt');
+    writeFileSync(path.join(r.repo, 'a.txt'), 'a'); // working copy matches HEAD again; the index does not
+    assert.equal(r.run('true').status, 0);
+    assert.equal(r.exists(), false);
+  } finally { rmSync(r.repo, { recursive: true, force: true }); }
+});
+
+test('receipt: a run stopped by a signal writes no receipt', () => {
+  const r = receiptRepo();
+  try {
+    r.seed();
+    assert.notEqual(r.run('kill -TERM $$; sleep 5').status, 0);
+    assert.equal(r.exists(), false);
+  } finally { rmSync(r.repo, { recursive: true, force: true }); }
+});
+
+test('receipt: HEAD moving during the run deletes it', () => {
+  const r = receiptRepo();
+  try {
+    r.seed();
+    assert.equal(r.run('git -c commit.gpgsign=false commit -q --allow-empty -m moved').status, 0);
     assert.equal(r.exists(), false);
   } finally { rmSync(r.repo, { recursive: true, force: true }); }
 });
