@@ -47,6 +47,77 @@ test('qa.sh refuses unknown arguments', () => {
   assert.equal(result.calls, '');
 });
 
-test('qa.sh declares --quick support for the global Stop hook', () => {
-  assert.match(readFileSync(QA, 'utf8'), /^# stop-check: supports --quick$/m);
+// The receipt block of qa.sh, extracted and run in a throwaway git repo like qa.sh does:
+// start, then the body, then finish with the body's exit code.
+const qaLines = readFileSync(QA, 'utf8').split('\n');
+const receiptBlock = qaLines.slice(
+  qaLines.findIndex((l) => l.startsWith('# receipt:begin')),
+  qaLines.findIndex((l) => l.startsWith('# receipt:end')) + 1,
+).join('\n');
+
+function receiptRepo() {
+  const repo = mkdtempSync(path.join(tmpdir(), 'qa-receipt-test-'));
+  const git = (...a) => spawnSync('git', a, { cwd: repo, encoding: 'utf8' }).stdout.trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 't@example.com');
+  git('config', 'user.name', 't');
+  writeFileSync(path.join(repo, 'a.txt'), 'a');
+  git('add', '.');
+  git('commit', '-q', '-m', 'init');
+  const pass = path.join(repo, '.git', 'stop-check', 'pass');
+  const seed = () => { mkdirSync(path.dirname(pass), { recursive: true }); writeFileSync(pass, 'old\n'); };
+  const run = (body, quick = true) => spawnSync('bash', ['-c',
+    `cd "$1"\nquick=${quick ? 1 : 0}\n${receiptBlock}\n` +
+    'trap \'rc=$?; [ "$quick" = 0 ] || receipt_finish $rc\' EXIT\n' +
+    `[ "$quick" = 0 ] || receipt_start\n${body}\n`, '_', repo], { encoding: 'utf8' });
+  return { repo, git, pass, seed, run, exists: () => { try { readFileSync(pass); return true; } catch { return false; } } };
+}
+
+test('qa.sh declares the receipt marker and uses the receipt block', () => {
+  const text = readFileSync(QA, 'utf8');
+  assert.match(text, /^# stop-check: writes receipt$/m);
+  assert.ok(receiptBlock.includes('receipt_finish'));
+  assert.match(text.split('# receipt:end')[1], /receipt_start[\s\S]*receipt_finish|receipt_finish[\s\S]*receipt_start/);
+});
+
+test('receipt: a clean pass writes HEAD; failure and tracked edits delete it', () => {
+  const r = receiptRepo();
+  try {
+    assert.equal(r.run('true').status, 0);
+    assert.equal(readFileSync(r.pass, 'utf8').trim(), r.git('rev-parse', 'HEAD'));
+    assert.equal(r.run('exit 1').status, 1);
+    assert.equal(r.exists(), false);
+    r.seed();
+    writeFileSync(path.join(r.repo, 'a.txt'), 'changed');
+    assert.equal(r.run('true').status, 0);
+    assert.equal(r.exists(), false);
+  } finally { rmSync(r.repo, { recursive: true, force: true }); }
+});
+
+test('receipt: a full run leaves it alone', () => {
+  const r = receiptRepo();
+  try {
+    r.seed();
+    assert.equal(r.run('true', false).status, 0);
+    assert.equal(readFileSync(r.pass, 'utf8'), 'old\n');
+    assert.equal(r.run('exit 1', false).status, 1);
+    assert.equal(readFileSync(r.pass, 'utf8'), 'old\n');
+  } finally { rmSync(r.repo, { recursive: true, force: true }); }
+});
+
+test('receipt: an unwritable path prints "receipt not saved:" and exits 0', (t) => {
+  const r = receiptRepo();
+  const dir = path.dirname(r.pass);
+  try {
+    r.seed();
+    chmodSync(r.pass, 0o400);
+    chmodSync(dir, 0o500);
+    if (spawnSync('test', ['-w', dir]).status === 0) { t.skip('permissions are ignored for this user'); return; }
+    const result = r.run('true');
+    assert.equal(result.status, 0);
+    assert.match(result.stdout, /receipt not saved:/);
+  } finally {
+    chmodSync(dir, 0o700);
+    rmSync(r.repo, { recursive: true, force: true });
+  }
 });

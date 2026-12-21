@@ -3,7 +3,10 @@
 # On failure, prints the last 20 lines of the failing step and exits non-zero.
 # Usage: bash scripts/qa.sh [--quick]
 #   --quick: unit tests only (no build or preview server). For iterating; a PR's QA result needs the full run.
-# stop-check: supports --quick
+# stop-check: writes receipt
+# On a --quick pass with no tracked edits and an unchanged HEAD it also writes the receipt
+# `<git-dir>/stop-check/pass` (the commit SHA) that the Claude Stop hook looks for; any other quick
+# result deletes it. A full run neither writes nor clears it.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 quick=0
@@ -12,6 +15,45 @@ case "$*" in
   "") ;;
   *) echo "usage: bash scripts/qa.sh [--quick]" >&2; exit 2 ;;
 esac
+# receipt:begin (the same step as in the other repos' qa.sh; tests extract this block)
+receipt_head="" receipt_dirty=1 receipt_dir=""
+receipt_state() {
+  receipt_head="$(git rev-parse HEAD 2>/dev/null || true)"
+  receipt_dirty=1
+  git diff --quiet HEAD 2>/dev/null && receipt_dirty=0
+  return 0
+}
+receipt_start() {
+  receipt_state
+  local gd
+  gd="$(git rev-parse --absolute-git-dir 2>/dev/null || true)"
+  receipt_dir="${gd:+$gd/stop-check}"
+}
+# receipt_finish EXIT_CODE: write the receipt on a clean pass, otherwise delete it.
+receipt_finish() {
+  local rc="$1" start_head="$receipt_head" start_dirty="$receipt_dirty" reason
+  [ -n "$receipt_dir" ] || { [ "$rc" = 0 ] && echo "receipt not saved: not inside a git repository"; return 0; }
+  receipt_state
+  if [ "$rc" = 0 ] && [ -n "$receipt_head" ] && [ "$start_head" = "$receipt_head" ] \
+    && [ "$start_dirty" = 0 ] && [ "$receipt_dirty" = 0 ]; then
+    if reason="$({ mkdir -p "$receipt_dir" && printf '%s\n' "$receipt_head" >"$receipt_dir/pass"; } 2>&1)"; then
+      return 0
+    fi
+    rm -f "$receipt_dir/pass" 2>/dev/null || true
+    echo "receipt not saved: ${reason:-could not write $receipt_dir/pass}"
+    return 0
+  fi
+  rm -f "$receipt_dir/pass" 2>/dev/null || true
+  return 0
+}
+# receipt:end
+on_exit() {
+  local rc=$?
+  if [ "$quick" = 1 ]; then receipt_finish "$rc"; fi
+  exit "$rc"
+}
+trap on_exit EXIT
+[ "$quick" = 0 ] || receipt_start
 log="$(mktemp)"
 step() {
   local name="$1"; shift
